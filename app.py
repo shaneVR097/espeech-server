@@ -138,6 +138,50 @@ REASON_CUE = re.compile(
 )
 
 
+def _format_number(value):
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return f"{value:.6g}"
+
+
+def _local_math(question):
+    text = question.lower().replace(",", "").strip()
+    percent = re.search(
+        r"(-?\d+(?:\.\d+)?)\s*(?:%|percent)\s*of\s*(-?\d+(?:\.\d+)?)", text
+    )
+    if percent:
+        value = float(percent.group(1)) * float(percent.group(2)) / 100
+        return _format_number(value)
+
+    operations = {
+        "+": lambda a, b: a + b,
+        "plus": lambda a, b: a + b,
+        "add": lambda a, b: a + b,
+        "-": lambda a, b: a - b,
+        "minus": lambda a, b: a - b,
+        "subtract": lambda a, b: a - b,
+        "*": lambda a, b: a * b,
+        "x": lambda a, b: a * b,
+        "times": lambda a, b: a * b,
+        "multiplied by": lambda a, b: a * b,
+        "/": lambda a, b: a / b if b else None,
+        "divided by": lambda a, b: a / b if b else None,
+    }
+    pattern = (
+        r"(-?\d+(?:\.\d+)?)\s*"
+        r"(multiplied by|divided by|plus|minus|subtract|add|times|[+\-*/x])"
+        r"\s*(-?\d+(?:\.\d+)?)"
+    )
+    match = re.search(pattern, text)
+    if not match:
+        return ""
+    operation = operations.get(match.group(2))
+    if not operation:
+        return ""
+    value = operation(float(match.group(1)), float(match.group(3)))
+    return _format_number(value) if value is not None else ""
+
+
 def _tokens(text):
     return [
         word
@@ -179,7 +223,17 @@ def _wiki_search(query, limit=5):
     ]
 
 
-def _wiki_intro(title):
+def _wiki_summary(title):
+    response = requests.get(
+        "https://en.wikipedia.org/api/rest_v1/page/summary/" + quote(title, safe=""),
+        timeout=ANSWER_TIMEOUT,
+        headers={"User-Agent": USER_AGENT},
+    )
+    response.raise_for_status()
+    return (response.json().get("extract") or "").strip()
+
+
+def _wiki_extracts(title):
     response = requests.get(
         "https://en.wikipedia.org/w/api.php",
         params={
@@ -201,7 +255,7 @@ def _wiki_intro(title):
     return next(iter(pages.values())).get("extract", "").strip()
 
 
-def _ddg_answer(query, only_answer=False):
+def _ddg_answer(query):
     response = requests.get(
         "https://api.duckduckgo.com/",
         params={
@@ -217,17 +271,39 @@ def _ddg_answer(query, only_answer=False):
     data = response.json()
     answer = (data.get("Answer") or "").strip()
     if answer:
-        return answer
-    if only_answer:
-        return ""
+        return answer, True
     answer = (data.get("AbstractText") or "").strip()
     if answer:
-        return answer
+        return answer, False
     for topic in data.get("RelatedTopics", [])[:3]:
         text = _clean_snippet(topic.get("Text") or "")
         if text:
-            return text
-    return ""
+            return text, False
+    return "", False
+
+
+def _ddg_relevant(answer, keywords, qtype):
+    text = answer.lower()
+    coverage = sum(1 for word in keywords if word in text) / max(1, len(keywords))
+    if coverage < 0.5:
+        return False
+    if qtype == "reason":
+        return bool(REASON_CUE.search(answer))
+    if qtype == "count":
+        return bool(_count_values(answer))
+    return True
+
+
+def _satisfies(text, qtype):
+    if not text:
+        return False
+    if qtype == "count":
+        return bool(_count_values(text))
+    if qtype == "time":
+        return bool(re.search(r"\b(?:19|20)\d{2}\b", text))
+    if qtype == "reason":
+        return bool(REASON_CUE.search(text))
+    return True
 
 
 def _question_type(question):
@@ -299,6 +375,10 @@ def lookup_answer(question):
     if not question:
         return ""
 
+    math_answer = _local_math(question)
+    if math_answer:
+        return math_answer
+
     keywords = _tokens(question)
     if not keywords:
         return ""
@@ -306,8 +386,9 @@ def lookup_answer(question):
     qtype = _question_type(question)
     query = _search_query(question)
     try:
-        answer = _ddg_answer(query, only_answer=qtype in {"reason", "count"})
-        if answer:
+        answer, direct = _ddg_answer(query)
+        relevant = _ddg_relevant(answer, keywords, qtype)
+        if answer and (relevant or (direct and qtype not in {"reason", "count"})):
             return answer
     except (requests.RequestException, ValueError) as exc:
         app.logger.warning("DuckDuckGo lookup failed: %s", exc)
@@ -338,13 +419,21 @@ def lookup_answer(question):
         return ""
 
     best = max(unique, key=lambda item: _score_candidate(item, keywords, qtype))
+    text = ""
     try:
-        intro = _wiki_intro(best["title"])
+        text = _wiki_summary(best["title"])
     except (requests.RequestException, ValueError) as exc:
-        app.logger.warning("Wikipedia intro lookup failed: %s", exc)
-        intro = ""
+        app.logger.warning("Wikipedia summary lookup failed: %s", exc)
 
-    text = intro or best["snippet"]
+    if not _satisfies(text, qtype):
+        try:
+            extended = _wiki_extracts(best["title"])
+            if _satisfies(extended, qtype) or len(extended) > len(text):
+                text = extended
+        except (requests.RequestException, ValueError) as exc:
+            app.logger.warning("Wikipedia extract lookup failed: %s", exc)
+
+    text = text or best["snippet"]
     sentences = [item.strip() for item in re.split(r"(?<=[.!?])\s+", text) if item.strip()]
     if not sentences:
         return ""
