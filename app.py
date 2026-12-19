@@ -34,6 +34,11 @@ STOPWORDS = {
     "does",
     "for",
     "from",
+    "gain",
+    "gained",
+    "get",
+    "gets",
+    "got",
     "had",
     "has",
     "have",
@@ -134,6 +139,13 @@ COUNT_PATTERN = re.compile(
 )
 REASON_CUE = re.compile(
     r"\b(because|due to|caused by|scatter|scattering|diffuse|radiation|reason|occurs|results from|atmosphere)\b",
+    re.I,
+)
+MONTHS = (
+    r"January|February|March|April|May|June|July|August|September|October|November|December"
+)
+DATE_CUE = re.compile(
+    r"\b(?:" + MONTHS + r")\s+\d{1,2}\b|\b\d{1,2}\s+(?:" + MONTHS + r")\b",
     re.I,
 )
 
@@ -291,6 +303,8 @@ def _ddg_relevant(answer, keywords, qtype):
         return bool(REASON_CUE.search(answer))
     if qtype == "count":
         return bool(_count_values(answer))
+    if qtype == "time":
+        return bool(DATE_CUE.search(answer))
     return True
 
 
@@ -337,10 +351,15 @@ def _score_candidate(candidate, keywords, qtype):
     title = candidate["title"].lower()
     text = candidate["title"] + " " + candidate["snippet"]
     score = sum(1 for word in keywords if word in text.lower()) / max(1, len(keywords))
-    score += 0.1 * sum(1 for word in keywords if word in title) / max(1, len(keywords))
+    title_words = set(re.findall(r"[a-z0-9]+", title))
+    keyword_set = set(keywords)
+    overlap = len(title_words & keyword_set) / max(1, len(title_words | keyword_set))
+    score += 0.5 * overlap
     score += max(0.0, 0.25 - 0.05 * candidate.get("rank", 5))
     if qtype == "reason" and REASON_CUE.search(text):
         score += 0.8
+    if qtype == "time" and DATE_CUE.search(text):
+        score += 0.6
     return score
 
 
@@ -358,6 +377,8 @@ def _score_sentence(sentence, keywords, qtype, index):
     if qtype == "definition" and index == 0:
         score += 0.5
     if qtype == "time":
+        if DATE_CUE.search(text):
+            score += 0.5
         if re.search(r"\b(?:19|20)\d{2}\b", text):
             score += 0.3
         if re.search(
