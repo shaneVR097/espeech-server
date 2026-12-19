@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: espeech-server
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn app:app --bind 0.0.0.0:$PORT
+    healthCheckPath: /health
+    envVars:
+      - key: ESPEECH_LANGUAGE
+        value: en-US
