@@ -68,8 +68,22 @@ STOPWORDS = {
     "where",
     "which",
     "who",
+    "win",
+    "wins",
+    "winner",
+    "winners",
+    "winning",
+    "won",
     "why",
     "with",
+}
+
+TOKEN_CANON = {
+    "won": "win",
+    "wins": "win",
+    "winner": "win",
+    "winners": "win",
+    "winning": "win",
 }
 
 NUMBER_WORDS = {
@@ -148,6 +162,10 @@ DATE_CUE = re.compile(
     r"\b(?:" + MONTHS + r")\s+\d{1,2}\b|\b\d{1,2}\s+(?:" + MONTHS + r")\b",
     re.I,
 )
+WINNER_CUE = re.compile(
+    r"\b(won|win|winner|winners|champion|champions|defeated|beat|lifted|claimed|victory)\b",
+    re.I,
+)
 
 
 def _format_number(value):
@@ -196,7 +214,7 @@ def _local_math(question):
 
 def _tokens(text):
     return [
-        word
+        TOKEN_CANON.get(word, word)
         for word in re.findall(r"[a-z0-9]+", text.lower())
         if word not in STOPWORDS
     ]
@@ -305,6 +323,8 @@ def _ddg_relevant(answer, keywords, qtype):
         return bool(_count_values(answer))
     if qtype == "time":
         return bool(DATE_CUE.search(answer))
+    if qtype == "winner":
+        return bool(WINNER_CUE.search(answer))
     return True
 
 
@@ -317,6 +337,8 @@ def _satisfies(text, qtype):
         return bool(re.search(r"\b(?:19|20)\d{2}\b", text))
     if qtype == "reason":
         return bool(REASON_CUE.search(text))
+    if qtype == "winner":
+        return bool(WINNER_CUE.search(text))
     return True
 
 
@@ -332,6 +354,8 @@ def _question_type(question):
         return "time"
     if re.search(r"\bwhere\b", text):
         return "place"
+    if re.search(r"\b(who|which)\s+(won|wins|winner|claimed|lifted)\b|\bwho\s+was\s+the\s+winner\b", text):
+        return "winner"
     if re.search(r"\bwho\b", text):
         return "person"
     return "general"
@@ -360,6 +384,8 @@ def _score_candidate(candidate, keywords, qtype):
         score += 0.8
     if qtype == "time" and DATE_CUE.search(text):
         score += 0.6
+    if qtype == "winner" and WINNER_CUE.search(text):
+        score += 0.6
     return score
 
 
@@ -374,6 +400,18 @@ def _score_sentence(sentence, keywords, qtype, index):
                 score += 0.6
     if qtype == "reason" and REASON_CUE.search(text):
         score += 0.7
+    if qtype == "winner":
+        if WINNER_CUE.search(text):
+            score += 0.8
+        if re.search(r"\b(defeated|beat)\b.*\bfinal\b", text):
+            score += 0.7
+        if re.search(r"\b(golden boot|hat-trick|player of the match|top scorer|most goals)\b", text):
+            score -= 0.8
+        if sentence[:1].isupper() and not re.match(
+            r"^(?:The|A|An|After|During|In|This|It|French|English|German)\b",
+            sentence,
+        ):
+            score += 0.3
     if qtype == "definition" and index == 0:
         score += 0.5
     if qtype == "time":
@@ -409,7 +447,10 @@ def lookup_answer(question):
     try:
         answer, direct = _ddg_answer(query)
         relevant = _ddg_relevant(answer, keywords, qtype)
-        if answer and (relevant or (direct and qtype not in {"reason", "count"})):
+        if answer and (
+            relevant and qtype != "winner"
+            or (direct and qtype not in {"reason", "count", "winner"})
+        ):
             return answer
     except (requests.RequestException, ValueError) as exc:
         app.logger.warning("DuckDuckGo lookup failed: %s", exc)
