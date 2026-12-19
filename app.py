@@ -20,31 +20,141 @@ APPEND_ANSWER = os.environ.get("ESPEECH_APPEND_ANSWER", "0").lower() in {
 
 USER_AGENT = "ESpeechServer/1.0 (+https://github.com/TheZeroHz/ESpeechServer)"
 
+STOPWORDS = {
+    "a",
+    "an",
+    "and",
+    "are",
+    "as",
+    "at",
+    "be",
+    "by",
+    "did",
+    "do",
+    "does",
+    "for",
+    "from",
+    "had",
+    "has",
+    "have",
+    "how",
+    "in",
+    "is",
+    "it",
+    "many",
+    "much",
+    "of",
+    "on",
+    "or",
+    "parts",
+    "part",
+    "that",
+    "the",
+    "teh",
+    "their",
+    "there",
+    "these",
+    "this",
+    "to",
+    "was",
+    "were",
+    "what",
+    "when",
+    "where",
+    "which",
+    "who",
+    "why",
+    "with",
+}
 
-def _normalize_question(question):
-    text = question.strip().strip("?.,! ")
-    text = re.sub(r"^(?:hey|ok|okay|google)\s+", "", text, flags=re.I)
-    text = re.sub(
-        r"^(?:what|who|where|when|which)\s+is\s+(?:the\s+)?",
-        "",
-        text,
-        flags=re.I,
-    )
-    text = re.sub(r"^(?:tell me about|describe|define|explain)\s+", "", text, flags=re.I)
-    return text.strip("?.,! ")
+NUMBER_WORDS = {
+    "one",
+    "two",
+    "three",
+    "four",
+    "five",
+    "six",
+    "seven",
+    "eight",
+    "nine",
+    "ten",
+    "eleven",
+    "twelve",
+    "first",
+    "second",
+    "third",
+    "fourth",
+    "fifth",
+    "sixth",
+    "seventh",
+    "eighth",
+    "ninth",
+    "tenth",
+    "eleventh",
+    "twelfth",
+}
+
+NUMBER_VALUE = {
+    "one": 1,
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "six": 6,
+    "seven": 7,
+    "eight": 8,
+    "nine": 9,
+    "ten": 10,
+    "eleven": 11,
+    "twelve": 12,
+    "first": 1,
+    "second": 2,
+    "third": 3,
+    "fourth": 4,
+    "fifth": 5,
+    "sixth": 6,
+    "seventh": 7,
+    "eighth": 8,
+    "ninth": 9,
+    "tenth": 10,
+    "eleventh": 11,
+    "twelfth": 12,
+}
+
+COUNT_NOUNS = re.compile(
+    r"\b(films?|movies?|episodes?|parts?|installments?|books?|seasons?)\b",
+    re.I,
+)
+COUNT_PATTERN = re.compile(
+    r"\b(\d{1,2}|"
+    + "|".join(NUMBER_WORDS)
+    + r")\b(?:\s+\w+){0,3}\s+"
+    + r"(?:films?|movies?|episodes?|parts?|installments?|books?|seasons?)\b",
+    re.I,
+)
+REASON_CUE = re.compile(
+    r"\b(because|due to|caused by|scatter|scattering|diffuse|radiation|reason|occurs|results from|atmosphere)\b",
+    re.I,
+)
 
 
-def _wiki_summary(title):
-    response = requests.get(
-        "https://en.wikipedia.org/api/rest_v1/page/summary/" + quote(title, safe=""),
-        timeout=ANSWER_TIMEOUT,
-        headers={"User-Agent": USER_AGENT},
-    )
-    response.raise_for_status()
-    return (response.json().get("extract") or "").strip()
+def _tokens(text):
+    return [
+        word
+        for word in re.findall(r"[a-z0-9]+", text.lower())
+        if word not in STOPWORDS
+    ]
 
 
-def _wiki_search(query):
+def _search_query(question):
+    return " ".join(_tokens(question)) or question.strip()
+
+
+def _clean_snippet(snippet):
+    return re.sub(r"<[^>]+>", "", snippet or "").strip()
+
+
+def _wiki_search(query, limit=5):
     response = requests.get(
         "https://en.wikipedia.org/w/api.php",
         params={
@@ -52,14 +162,21 @@ def _wiki_search(query):
             "list": "search",
             "srsearch": query,
             "format": "json",
-            "srlimit": 3,
+            "srlimit": limit,
         },
         timeout=ANSWER_TIMEOUT,
         headers={"User-Agent": USER_AGENT},
     )
     response.raise_for_status()
     results = response.json().get("query", {}).get("search", [])
-    return [item["title"] for item in results]
+    return [
+        {
+            "title": item["title"],
+            "snippet": _clean_snippet(item.get("snippet")),
+            "rank": rank,
+        }
+        for rank, item in enumerate(results)
+    ]
 
 
 def _wiki_intro(title):
@@ -84,209 +201,159 @@ def _wiki_intro(title):
     return next(iter(pages.values())).get("extract", "").strip()
 
 
-NUMBER_WORDS = {
-    "one": 1,
-    "two": 2,
-    "three": 3,
-    "four": 4,
-    "five": 5,
-    "six": 6,
-    "seven": 7,
-    "eight": 8,
-    "nine": 9,
-    "ten": 10,
-    "eleven": 11,
-    "twelve": 12,
-}
-ORDINAL_WORDS = {
-    "first": 1,
-    "second": 2,
-    "third": 3,
-    "fourth": 4,
-    "fifth": 5,
-    "sixth": 6,
-    "seventh": 7,
-    "eighth": 8,
-    "ninth": 9,
-    "tenth": 10,
-    "eleventh": 11,
-    "twelfth": 12,
-}
-COUNT_STOPWORDS = {
-    "how",
-    "many",
-    "much",
-    "does",
-    "do",
-    "did",
-    "is",
-    "are",
-    "was",
-    "were",
-    "has",
-    "have",
-    "had",
-    "the",
-    "teh",
-    "a",
-    "an",
-    "of",
-    "in",
-    "on",
-    "for",
-    "to",
-    "parts",
-    "part",
-    "movies",
-    "movie",
-    "films",
-    "film",
-    "installments",
-    "installment",
-    "episodes",
-    "episode",
-    "franchise",
-    "series",
-    "saga",
-}
-
-
-def _to_int(token):
-    token = token.lower().strip(".,")
-    if token.isdigit():
-        return int(token)
-    if token in NUMBER_WORDS:
-        return NUMBER_WORDS[token]
-    if token in ORDINAL_WORDS:
-        return ORDINAL_WORDS[token]
-    match = re.match(r"(\d+)(?:st|nd|rd|th)$", token)
-    return int(match.group(1)) if match else None
-
-
-def _extract_count(text):
-    counts = []
-    pattern = r"\b([a-z]+|\d+(?:st|nd|rd|th)?)\s+(?:further\s+)?(?:films?|movies?|installments?|parts?)\b"
-    for match in re.finditer(pattern, text, re.I):
-        value = _to_int(match.group(1))
-        if value:
-            counts.append(value)
-    pattern = r"\b([a-z]+|\d+(?:st|nd|rd|th)?)\s+(?:and\s+final\s+)?(?:film|movie|installment|part)\b"
-    for match in re.finditer(pattern, text, re.I):
-        value = _to_int(match.group(1))
-        if value:
-            counts.append(value)
-    return max(counts) if counts else None
-
-
-def _count_noun(question):
-    match = re.search(r"\b(episodes?)\b", question, re.I)
-    if match:
-        return "episodes"
-    return "films"
-
-
-COMMON_TYPOS = {"furios": "furious", "teh": "the", "starwars": "star wars"}
-
-
-def _count_subject(question):
-    words = re.findall(r"[A-Za-z0-9&]+", question.lower())
-    return " ".join(
-        COMMON_TYPOS.get(word, word)
-        for word in words
-        if word not in COUNT_STOPWORDS
+def _ddg_answer(query, only_answer=False):
+    response = requests.get(
+        "https://api.duckduckgo.com/",
+        params={
+            "q": query,
+            "format": "json",
+            "no_html": 1,
+            "skip_disambig": 1,
+        },
+        timeout=ANSWER_TIMEOUT,
+        headers={"User-Agent": USER_AGENT},
     )
-
-
-def _sentence_with(text, keyword):
-    for sentence in re.split(r"(?<=[.!?])\s+", text):
-        if keyword in sentence.lower():
-            return sentence.strip()
+    response.raise_for_status()
+    data = response.json()
+    answer = (data.get("Answer") or "").strip()
+    if answer:
+        return answer
+    if only_answer:
+        return ""
+    answer = (data.get("AbstractText") or "").strip()
+    if answer:
+        return answer
+    for topic in data.get("RelatedTopics", [])[:3]:
+        text = _clean_snippet(topic.get("Text") or "")
+        if text:
+            return text
     return ""
+
+
+def _question_type(question):
+    text = question.lower()
+    if re.search(r"\bhow (many|much)\b", text):
+        return "count"
+    if re.search(r"\bwhy\b|\bhow does\b|\bwhat causes\b", text):
+        return "reason"
+    if re.search(r"\b(what is|what are|define|definition of)\b", text):
+        return "definition"
+    if re.search(r"\bwhen\b|\bwhat year\b", text):
+        return "time"
+    if re.search(r"\bwhere\b", text):
+        return "place"
+    if re.search(r"\bwho\b", text):
+        return "person"
+    return "general"
+
+
+def _count_values(text):
+    values = []
+    for match in COUNT_PATTERN.finditer(text):
+        token = match.group(1).lower()
+        value = int(token) if token.isdigit() else NUMBER_VALUE.get(token)
+        if value:
+            values.append(value)
+    return values
+
+
+def _score_candidate(candidate, keywords, qtype):
+    title = candidate["title"].lower()
+    text = candidate["title"] + " " + candidate["snippet"]
+    score = sum(1 for word in keywords if word in text.lower()) / max(1, len(keywords))
+    score += 0.1 * sum(1 for word in keywords if word in title) / max(1, len(keywords))
+    score += max(0.0, 0.25 - 0.05 * candidate.get("rank", 5))
+    if qtype == "reason" and REASON_CUE.search(text):
+        score += 0.8
+    return score
+
+
+def _score_sentence(sentence, keywords, qtype, index):
+    text = sentence.lower()
+    score = sum(1 for word in keywords if word in text) / max(1, len(keywords))
+    if qtype == "count":
+        numbers = _count_values(text)
+        if numbers:
+            score += 0.05 * max(numbers)
+            if re.search(r"\b(final|last|total|altogether|in total)\b", text):
+                score += 0.6
+    if qtype == "reason" and REASON_CUE.search(text):
+        score += 0.7
+    if qtype == "definition" and index == 0:
+        score += 0.5
+    if qtype == "time":
+        if re.search(r"\b(?:19|20)\d{2}\b", text):
+            score += 0.3
+        if re.search(
+            r"\b(built|constructed|completed|erected|opened|founded|established|released|started|began)\b",
+            text,
+        ):
+            score += 0.6
+    if qtype == "general" and index == 0:
+        score += 0.1
+    return score
 
 
 def lookup_answer(question):
-    normalized = _normalize_question(question)
-    if not normalized:
+    question = question.strip()
+    if not question:
         return ""
 
-    if re.match(r"^how many\b", question.strip(), re.I):
-        subject = _count_subject(question)
-        noun = _count_noun(question)
-        candidates = [subject] if subject else []
-        if subject:
-            try:
-                candidates.extend(_wiki_search(subject))
-            except (requests.RequestException, ValueError) as exc:
-                app.logger.warning("Wikipedia count search failed: %s", exc)
-        for candidate in candidates:
-            try:
-                count = _extract_count(_wiki_intro(candidate))
-                if count:
-                    return f"{count} {noun} in {subject or candidate}."
-            except (requests.RequestException, ValueError) as exc:
-                app.logger.warning("Wikipedia count lookup failed: %s", exc)
-                continue
+    keywords = _tokens(question)
+    if not keywords:
+        return ""
 
+    qtype = _question_type(question)
+    query = _search_query(question)
     try:
-        response = requests.get(
-            "https://api.duckduckgo.com/",
-            params={
-                "q": normalized,
-                "format": "json",
-                "no_html": 1,
-                "skip_disambig": 1,
-            },
-            timeout=ANSWER_TIMEOUT,
-            headers={"User-Agent": USER_AGENT},
-        )
-        response.raise_for_status()
-        data = response.json()
-        answer = (data.get("Answer") or data.get("AbstractText") or "").strip()
+        answer = _ddg_answer(query, only_answer=qtype in {"reason", "count"})
         if answer:
             return answer
-        for topic in data.get("RelatedTopics", [])[:3]:
-            text = (topic.get("Text") or "").strip()
-            if text:
-                return text
     except (requests.RequestException, ValueError) as exc:
         app.logger.warning("DuckDuckGo lookup failed: %s", exc)
 
-    relation = re.match(
-        r"^(capital|president|largest city|population) of (.+)$",
-        normalized,
-        re.I,
-    )
-    if relation:
-        keyword, subject = relation.group(1).lower(), relation.group(2).strip()
+    candidates = []
+    for search_text in (question, query):
+        if not search_text or any(
+            item.get("_search") == search_text for item in candidates
+        ):
+            continue
         try:
-            sentence = _sentence_with(_wiki_summary(subject), keyword)
-            if sentence:
-                return sentence
+            results = _wiki_search(search_text)
         except (requests.RequestException, ValueError) as exc:
-            app.logger.warning("Wikipedia relation lookup failed: %s", exc)
+            app.logger.warning("Wikipedia search failed: %s", exc)
+            continue
+        for item in results:
+            item["_search"] = search_text
+        candidates.extend(results)
 
-    try:
-        summary = _wiki_summary(normalized)
-        if summary:
-            return summary
-    except (requests.RequestException, ValueError) as exc:
-        app.logger.warning("Wikipedia summary lookup failed: %s", exc)
-
-    try:
-        titles = _wiki_search(normalized)
-    except (requests.RequestException, ValueError) as exc:
-        app.logger.warning("Wikipedia search failed: %s", exc)
+    seen = set()
+    unique = []
+    for candidate in candidates:
+        if candidate["title"] in seen:
+            continue
+        seen.add(candidate["title"])
+        unique.append(candidate)
+    if not unique:
         return ""
 
-    for title in titles:
-        try:
-            summary = _wiki_summary(title)
-            if summary:
-                return summary
-        except (requests.RequestException, ValueError):
-            continue
+    best = max(unique, key=lambda item: _score_candidate(item, keywords, qtype))
+    try:
+        intro = _wiki_intro(best["title"])
+    except (requests.RequestException, ValueError) as exc:
+        app.logger.warning("Wikipedia intro lookup failed: %s", exc)
+        intro = ""
 
-    return ""
+    text = intro or best["snippet"]
+    sentences = [item.strip() for item in re.split(r"(?<=[.!?])\s+", text) if item.strip()]
+    if not sentences:
+        return ""
+
+    best_sentence = max(
+        enumerate(sentences),
+        key=lambda item: _score_sentence(item[1], keywords, qtype, item[0]),
+    )[1]
+    return best_sentence
 
 
 @app.get("/health")
